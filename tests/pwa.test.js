@@ -39,3 +39,18 @@ test('Pages workflow deploys the static repository artifact', async () => {
   assert.match(workflow, /path:\s*\./);
   assert.match(workflow, /actions\/deploy-pages@v4/);
 });
+
+test('pull requests to main run Node and Chromium checks without deploying Pages', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /pull_request:\s*\n\s*branches:\s*\[main\]/);
+  assert.match(workflow, /npm ci/);
+  assert.match(workflow, /npm test/);
+  assert.match(workflow, /playwright install --with-deps chromium/);
+  assert.match(workflow, /playwright test tests\/e2e\/app\.spec\.js tests\/e2e\/pwa\.spec\.js/);
+  assert.doesNotMatch(workflow, /deploy-pages|upload-pages-artifact|pages:\s*write/);
+});
+
+test('local Leica reference images are excluded from commits', async () => {
+  const gitignore = await readFile(new URL('../.gitignore', import.meta.url), 'utf8');
+  assert.match(gitignore, /^docs\/reference\/$/m);
+});
