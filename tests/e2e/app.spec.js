@@ -19,6 +19,7 @@ const PREVIEW_EXPORT_TOLERANCES = {
   'chromium-desktop': { meanAbsoluteRgb: 7, percentile95: 12 },
   'mobile-chrome': { meanAbsoluteRgb: 4.5, percentile95: 7.5 },
 };
+const CLARITY_ORACLE_TOLERANCE = { meanAbsoluteRgb: 0.43, percentile95: 1.25 };
 
 async function createPng(page) {
   const bytes = await page.evaluate(async () => {
@@ -91,6 +92,29 @@ async function loadPhoto(page, name = 'daily-photo.png', buffer) {
   await waitForProcessedPreview(page);
 }
 
+async function installProcessedPreviewDrawCounter(page) {
+  await page.addInitScript(() => {
+    const originalPutImageData = CanvasRenderingContext2D.prototype.putImageData;
+    window.__processedPreviewDrawCount = 0;
+    CanvasRenderingContext2D.prototype.putImageData = function countedPutImageData(...args) {
+      if (this.canvas?.id === 'processed-canvas') window.__processedPreviewDrawCount += 1;
+      return originalPutImageData.apply(this, args);
+    };
+  });
+}
+
+async function processedPreviewDrawCount(page) {
+  return page.evaluate(() => window.__processedPreviewDrawCount);
+}
+
+async function waitForAnimationFrames(page, count = 2) {
+  await page.evaluate(async (frameCount) => {
+    for (let frame = 0; frame < frameCount; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+  }, count);
+}
+
 async function processedPixelSignature(page) {
   return page.locator('#processed-canvas').evaluate(async (canvas) => {
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
@@ -121,7 +145,65 @@ async function downloadJpeg(page) {
   return readFile(await download.path());
 }
 
-async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geometry) {
+async function createClarityOraclePngs(page) {
+  const result = await page.evaluate(async () => {
+    const { blendImageData, processEtn100ImageData, processImageData } = await import('./js/imageProcessor.js');
+    const sourceCanvas = document.querySelector('#original-canvas');
+    const sourceImageData = sourceCanvas.getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
+    const source = {
+      data: new Uint8ClampedArray(sourceImageData.data),
+      width: sourceImageData.width,
+      height: sourceImageData.height,
+    };
+    const clarityRadius = Math.max(1, Math.min(8, Math.round(Math.max(source.width, source.height) / 1200 * 2)));
+    const correct = processImageData(source, { strength: 40, clarityRadius });
+    const etn100 = processEtn100ImageData(source, { clarityRadius });
+    const identityCurve = [[0, 0], [1, 1]];
+    const clarityOnlyPreset = {
+      exposure: 0,
+      contrast: 0,
+      highlights: 0,
+      shadows: 0,
+      whites: 0,
+      blacks: 0,
+      saturation: 0,
+      vibrance: 0,
+      temperature: 0,
+      tint: 0,
+      magenta: 0,
+      clarity: 5,
+      toneCurve: { red: identityCurve, green: identityCurve, blue: identityCurve },
+      hueBands: [],
+      grading: null,
+    };
+    const clarityAppliedTwice = processEtn100ImageData(etn100, {
+      preset: clarityOnlyPreset,
+      clarityRadius,
+    });
+    const doubleClarity = blendImageData(source, clarityAppliedTwice, 40);
+
+    async function encode(imageData) {
+      const canvas = document.createElement('canvas');
+      canvas.width = imageData.width;
+      canvas.height = imageData.height;
+      canvas.getContext('2d').putImageData(new ImageData(imageData.data, imageData.width, imageData.height), 0, 0);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      return [...new Uint8Array(await blob.arrayBuffer())];
+    }
+
+    return {
+      correct: await encode(correct),
+      doubleClarity: await encode(doubleClarity),
+    };
+  });
+  return {
+    correct: Buffer.from(result.correct),
+    doubleClarity: Buffer.from(result.doubleClarity),
+  };
+}
+
+async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geometry, minimumSampleRadius = 1) {
   await page.evaluate(() => {
     for (const id of ['qa-stage-screenshot', 'qa-export-jpeg']) {
       document.querySelector(`#${id}`)?.remove();
@@ -143,7 +225,7 @@ async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geome
     buffer: jpeg,
   });
 
-  return page.evaluate(async ({ boxes, swatches, sourceWidth, sourceHeight }) => {
+  return page.evaluate(async ({ boxes, swatches, sourceWidth, sourceHeight, sampleRadius }) => {
     async function raster(inputId) {
       const bitmap = await createImageBitmap(document.querySelector(`#${inputId}`).files[0]);
       const canvas = document.createElement('canvas');
@@ -192,7 +274,7 @@ async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geome
     const stagePixelsPerSourceY = canvasRasterHeight / sourceHeight;
     const exportPixelsPerSourceX = exported.width / sourceWidth;
     const exportPixelsPerSourceY = exported.height / sourceHeight;
-    const xOffsets = [-59, -47, -35, -23, -11, 1, 13, 25, 37, 49];
+    const xOffsets = [-60, -48, -36, -24, -12, 0, 12, 24, 36, 48];
     const yOffsets = [-36, -18, 0, 18, 36];
     const differences = [];
     const perSwatch = [];
@@ -207,15 +289,15 @@ async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geome
             stage,
             canvasOriginX + sourceX * stagePixelsPerSourceX,
             canvasOriginY + sourceY * stagePixelsPerSourceY,
-            Math.max(1, stagePixelsPerSourceX),
-            Math.max(1, stagePixelsPerSourceY),
+            sampleRadius === 0 ? 0 : Math.max(sampleRadius, stagePixelsPerSourceX),
+            sampleRadius === 0 ? 0 : Math.max(sampleRadius, stagePixelsPerSourceY),
           );
           const exportRgb = averageRgb(
             exported,
             sourceX * exportPixelsPerSourceX,
             sourceY * exportPixelsPerSourceY,
-            Math.max(1, exportPixelsPerSourceX),
-            Math.max(1, exportPixelsPerSourceY),
+            sampleRadius === 0 ? 0 : Math.max(sampleRadius, exportPixelsPerSourceX),
+            sampleRadius === 0 ? 0 : Math.max(sampleRadius, exportPixelsPerSourceY),
           );
           for (let channel = 0; channel < 3; channel += 1) {
             const difference = Math.abs(previewRgb[channel] - exportRgb[channel]);
@@ -245,6 +327,7 @@ async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geome
     swatches: PREVIEW_EXPORT_SWATCHES,
     sourceWidth: GRADIENT_WIDTH,
     sourceHeight: GRADIENT_HEIGHT,
+    sampleRadius: minimumSampleRadius,
   });
 }
 
@@ -296,10 +379,13 @@ test('photo workflow updates strength, comparison, adjustment, and JPEG export',
   expect(pageErrors).toEqual([]);
 });
 
-test('rapid Strength sweep preserves ETN100 pixels and only updates compositor opacity', async ({ page }, testInfo) => {
+test('rapid Strength sweep changes opacity without redrawing ETN100, while Adjust redraws it', async ({ page }, testInfo) => {
+  await installProcessedPreviewDrawCounter(page);
   await page.goto('./');
   await loadPhoto(page);
+  await waitForAnimationFrames(page);
   const before = await processedPixelSignature(page);
+  const drawsBeforeStrength = await processedPreviewDrawCount(page);
   const durationMs = await page.locator('#strength').evaluate((input) => {
     const started = performance.now();
     for (let value = 0; value <= 100; value += 1) {
@@ -308,12 +394,24 @@ test('rapid Strength sweep preserves ETN100 pixels and only updates compositor o
     }
     return performance.now() - started;
   });
+  await waitForAnimationFrames(page);
+  const drawsAfterStrength = await processedPreviewDrawCount(page);
 
   expect(await processedPixelSignature(page)).toBe(before);
+  expect(drawsAfterStrength).toBe(drawsBeforeStrength);
   await expect(page.locator('#processed-clip')).toHaveCSS('opacity', '1');
   await expect(page.locator('#strength-value')).toHaveText('100');
+  await setRangeValue(page, '#contrast', 35);
+  await expect.poll(() => processedPreviewDrawCount(page)).toBeGreaterThan(drawsBeforeStrength);
   await testInfo.attach('strength-input-metrics', {
-    body: JSON.stringify({ project: testInfo.project.name, updates: 101, durationMs }, null, 2),
+    body: JSON.stringify({
+      project: testInfo.project.name,
+      updates: 101,
+      durationMs,
+      drawsBeforeStrength,
+      drawsAfterStrength,
+      drawsAfterAdjust: await processedPreviewDrawCount(page),
+    }, null, 2),
     contentType: 'application/json',
   });
 });
@@ -329,27 +427,49 @@ test('Contrast adjustment regenerates ETN100 canvas pixels', async ({ page }) =>
   await expect(page.locator('output[for="contrast"]')).toHaveText('35');
 });
 
-test('rapid Adjust updates settle on the same pixels as a clean final-only render', async ({ page }) => {
+test('preview renderer ignores a stale callback forced to run after the newest callback', async ({ page }) => {
   await page.goto('./');
-  const fixture = await createPng(page);
-  await loadPhoto(page, 'rapid-adjust.png', fixture);
-  const initial = await processedPixelSignature(page);
-  await setRangeValue(page, '#contrast', 42);
-  await expect.poll(() => processedPixelSignature(page)).not.toBe(initial);
-  const cleanFinal = await processedPixelSignature(page);
-
-  await page.reload();
-  await loadPhoto(page, 'rapid-adjust.png', fixture);
-  await page.locator('#contrast').evaluate((input) => {
-    for (const value of [-70, 42]) {
-      input.value = String(value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+  const result = await page.evaluate(async () => {
+    const { createPreviewRenderer } = await import('./js/previewRenderer.js');
+    const frames = new Map();
+    const canceledFrames = [];
+    let nextFrame = 0;
+    let drawCount = 0;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    const renderer = createPreviewRenderer({
+      process: (_source, { adjustments }) => new ImageData(
+        new Uint8ClampedArray([adjustments.contrast, 0, 0, 255]),
+        1,
+        1,
+      ),
+      draw: (processed) => {
+        drawCount += 1;
+        context.putImageData(processed, 0, 0);
+      },
+      requestFrame: (callback) => {
+        const id = ++nextFrame;
+        frames.set(id, callback);
+        return id;
+      },
+      cancelFrame: (id) => canceledFrames.push(id),
+    });
+    renderer.setSource(new ImageData(new Uint8ClampedArray([1, 2, 3, 255]), 1, 1));
+    renderer.schedule({ contrast: 20 });
+    renderer.schedule({ contrast: 80 });
+    for (const callback of [...frames.values()].reverse()) callback();
+    return {
+      drawCount,
+      finalPixel: [...context.getImageData(0, 0, 1, 1).data],
+      canceledFrames,
+    };
   });
 
-  await expect.poll(() => processedPixelSignature(page)).toBe(cleanFinal);
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  expect(await processedPixelSignature(page)).toBe(cleanFinal);
+  expect(result.finalPixel).toEqual([80, 0, 0, 255]);
+  expect(result.drawCount).toBe(1);
+  expect(result.canceledFrames).toEqual([1]);
 });
 
 test('Original hold restores Strength opacity and Before/After boundary for pointer and keyboard exits', async ({ page }) => {
@@ -400,21 +520,38 @@ test('Strength 40 composited preview stays within empirical Chromium tolerance o
   const stageScreenshot = await page.locator('#photo-stage').screenshot({ type: 'png', animations: 'disabled' });
   const baselineJpeg = await downloadJpeg(page);
   const baseline = await measurePreviewExportDifference(page, stageScreenshot, baselineJpeg, geometry);
+  const oraclePngs = await createClarityOraclePngs(page);
+  const fullResolutionGeometry = {
+    stage: { x: 0, y: 0, width: GRADIENT_WIDTH, height: GRADIENT_HEIGHT },
+    canvas: { x: 0, y: 0, width: GRADIENT_WIDTH, height: GRADIENT_HEIGHT },
+  };
+  const correctOnePass = await measurePreviewExportDifference(
+    page,
+    oraclePngs.correct,
+    baselineJpeg,
+    fullResolutionGeometry,
+    0,
+  );
+  const doubleClarity = await measurePreviewExportDifference(
+    page,
+    oraclePngs.doubleClarity,
+    baselineJpeg,
+    fullResolutionGeometry,
+    0,
+  );
 
   await setRangeValue(page, '#strength', 100);
   const wrongStrengthJpeg = await downloadJpeg(page);
   const wrongStrength = await measurePreviewExportDifference(page, stageScreenshot, wrongStrengthJpeg, geometry);
 
-  await setRangeValue(page, '#strength', 40);
-  await setRangeValue(page, '#clarity', 100);
-  const excessClarityJpeg = await downloadJpeg(page);
-  const excessClarity = await measurePreviewExportDifference(page, stageScreenshot, excessClarityJpeg, geometry);
   const tolerance = PREVIEW_EXPORT_TOLERANCES[testInfo.project.name];
   const metrics = {
     project: testInfo.project.name,
     tolerance,
+    clarityOracleTolerance: CLARITY_ORACLE_TOLERANCE,
     baseline,
-    regressionControls: { wrongStrength, excessClarity },
+    processingOracle: { correctOnePass, doubleClarity },
+    regressionControls: { wrongStrength, doubleClarity },
     note: 'Fixture-specific Chromium screenshot/JPEG regional metric; not a universal per-channel guarantee.',
   };
   console.log(`[preview-export-metrics] ${JSON.stringify(metrics)}`);
@@ -425,12 +562,16 @@ test('Strength 40 composited preview stays within empirical Chromium tolerance o
 
   expect(baseline.meanAbsoluteRgb).toBeLessThanOrEqual(tolerance.meanAbsoluteRgb);
   expect(baseline.percentile95).toBeLessThanOrEqual(tolerance.percentile95);
-  for (const regressionControl of [wrongStrength, excessClarity]) {
-    expect(
-      regressionControl.meanAbsoluteRgb > tolerance.meanAbsoluteRgb
-        || regressionControl.percentile95 > tolerance.percentile95,
-    ).toBe(true);
-  }
+  expect(correctOnePass.meanAbsoluteRgb).toBeLessThanOrEqual(CLARITY_ORACLE_TOLERANCE.meanAbsoluteRgb);
+  expect(correctOnePass.percentile95).toBeLessThanOrEqual(CLARITY_ORACLE_TOLERANCE.percentile95);
+  expect(
+    wrongStrength.meanAbsoluteRgb > tolerance.meanAbsoluteRgb
+      || wrongStrength.percentile95 > tolerance.percentile95,
+  ).toBe(true);
+  expect(
+    doubleClarity.meanAbsoluteRgb > CLARITY_ORACLE_TOLERANCE.meanAbsoluteRgb
+      || doubleClarity.percentile95 > CLARITY_ORACLE_TOLERANCE.percentile95,
+  ).toBe(true);
 });
 
 test('drag and drop loads a supported photo', async ({ page }) => {
