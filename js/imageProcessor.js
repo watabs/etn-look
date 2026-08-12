@@ -1,7 +1,28 @@
 import { ETN_INSPIRED, mergeAdjustments } from './presets.js';
-import { applyToneCurve, clamp, hslToRgb, hueWeight, luminance, rgbToHsl } from './colorMath.js';
+import {
+  applyToneCurve,
+  clamp,
+  hslToRgb,
+  hueWeight,
+  luminance,
+  rgbToHsl,
+  skinProtectionWeight,
+} from './colorMath.js';
 
 const identityCurve = Object.freeze([[0, 0], [1, 1]]);
+const SKIN_PROTECTION_RETAIN = Object.freeze({
+  tint: 0.2,
+  magenta: 0.15,
+  midtoneGrade: 0.2,
+  vibrance: 0.2,
+  hueBand: 0.2,
+});
+
+const protectionAttenuation = (weight, retainedAmount) => 1 - weight * (1 - retainedAmount);
+const isRedOrMagentaBand = (center) => {
+  const normalizedCenter = ((center % 360) + 360) % 360;
+  return normalizedCenter >= 300 || normalizedCenter <= 40;
+};
 
 function combinedSettings(preset, adjustments) {
   const relative = mergeAdjustments(adjustments);
@@ -35,9 +56,14 @@ function processPixel(redByte, greenByte, blueByte, preset, settings) {
   const curves = preset.toneCurve ?? {};
   channels = channels.map((value, index) => applyToneCurve(value, curves[['red', 'green', 'blue'][index]] ?? identityCurve));
 
+  const preGradeHsl = rgbToHsl(...channels.map((value) => clamp(value)));
+  const skinWeight = skinProtectionWeight(...preGradeHsl);
+
   const temperature = settings.temperature / 100 * 0.09;
-  const tint = settings.tint / 100 * 0.065;
-  const magenta = settings.magenta / 100 * 0.055;
+  const tint = settings.tint / 100 * 0.065
+    * protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.tint);
+  const magenta = settings.magenta / 100 * 0.055
+    * protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.magenta);
   channels[0] += temperature + tint + magenta;
   channels[1] -= tint + magenta * 0.65;
   channels[2] -= temperature;
@@ -46,23 +72,31 @@ function processPixel(redByte, greenByte, blueByte, preset, settings) {
   const grading = preset.grading;
   if (grading) {
     channels = mixGrade(channels, grading.shadows.color, grading.shadows.amount, (1 - light) ** 2);
-    channels = mixGrade(channels, grading.midtones.color, grading.midtones.amount, 1 - Math.min(1, Math.abs(light - 0.5) * 2));
+    const midtoneWeight = 1 - Math.min(1, Math.abs(light - 0.5) * 2);
+    channels = mixGrade(
+      channels,
+      grading.midtones.color,
+      grading.midtones.amount,
+      midtoneWeight * protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.midtoneGrade),
+    );
     channels = mixGrade(channels, grading.highlights.color, grading.highlights.amount, light ** 2);
   }
 
   let [hue, saturation, luminanceValue] = rgbToHsl(...channels.map((value) => clamp(value)));
+  const saturationAmount = settings.saturation / 100;
+  const vibranceGuard = 1 - saturation;
+  saturation += saturation * saturationAmount;
+  saturation += settings.vibrance / 100 * vibranceGuard * 0.34
+    * protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.vibrance);
   for (const band of preset.hueBands ?? []) {
-    const weight = hueWeight(hue, band.center, band.width);
+    const bandProtection = isRedOrMagentaBand(band.center)
+      ? protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.hueBand)
+      : 1;
+    const weight = hueWeight(hue, band.center, band.width) * bandProtection;
     hue += band.hue * weight;
     saturation += band.saturation / 100 * weight;
     luminanceValue += band.luminance / 100 * weight;
   }
-
-  const saturationAmount = settings.saturation / 100;
-  const skinWeight = hueWeight(hue, 32, 38);
-  const vibranceGuard = 1 - saturation;
-  saturation += saturation * saturationAmount;
-  saturation += settings.vibrance / 100 * vibranceGuard * (0.34 - skinWeight * 0.12);
   return hslToRgb(hue, clamp(saturation), clamp(luminanceValue)).map((value) => clamp(value));
 }
 

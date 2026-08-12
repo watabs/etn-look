@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { hslToRgb, rgbToHsl } from '../js/colorMath.js';
 import { blendImageData, processEtn100ImageData, processImageData } from '../js/imageProcessor.js';
 
 const image = (...bytes) => ({
@@ -34,6 +35,13 @@ const clarityOnlyPreset = (clarity) => ({
   clarity,
   hueBands: [],
 });
+
+const hslImage = (hue, saturation, lightness) => image(
+  ...hslToRgb(hue, saturation, lightness).map((channel) => Math.round(channel * 255)),
+  255,
+);
+
+const pixelHsl = (pixels) => rgbToHsl(...[...pixels].slice(0, 3).map((channel) => channel / 255));
 
 test('strength zero preserves every channel exactly', () => {
   const source = image(12, 34, 56, 78, 240, 220, 200, 255);
@@ -93,4 +101,22 @@ test('strength 100 equals the complete ETN100 result', () => {
     [...processImageData(source, { strength: 100, clarityRadius: 2 }).data],
     [...processEtn100ImageData(source, { clarityRadius: 2 }).data],
   );
+});
+
+test('skin stays natural while high-chroma dark brick keeps red-brown depth', () => {
+  const skin = hslImage(30, 0.35, 0.62);
+  const brick = hslImage(30, 0.78, 0.35);
+  const skinBefore = pixelHsl(skin.data);
+  const brickBefore = pixelHsl(brick.data);
+  const skinAfter = pixelHsl(processEtn100ImageData(skin, { clarityRadius: 0 }).data);
+  const brickAfter = pixelHsl(processEtn100ImageData(brick, { clarityRadius: 0 }).data);
+
+  const skinChromaLift = skinAfter[1] - skinBefore[1];
+  const brickChromaLift = brickAfter[1] - brickBefore[1];
+  assert.ok(skinAfter[0] >= 20 && skinAfter[0] <= 36);
+  assert.ok(skinChromaLift <= 0.18);
+  assert.ok(brickChromaLift >= 0.2);
+  assert.ok(brickChromaLift > skinChromaLift);
+  assert.ok(brickAfter[0] >= 8 && brickAfter[0] <= 35);
+  assert.ok(brickAfter[2] <= brickBefore[2]);
 });
