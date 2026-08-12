@@ -41,7 +41,18 @@ const hslImage = (hue, saturation, lightness) => image(
   255,
 );
 
-const pixelHsl = (pixels) => rgbToHsl(...[...pixels].slice(0, 3).map((channel) => channel / 255));
+const pixelHsl = (pixels, offset = 0) => rgbToHsl(
+  ...[...pixels].slice(offset, offset + 3).map((channel) => channel / 255),
+);
+
+const average = (pixels, offset) => (
+  pixels[offset] + pixels[offset + 1] + pixels[offset + 2]
+) / 3;
+
+const byteChroma = (pixels, offset) => (
+  Math.max(pixels[offset], pixels[offset + 1], pixels[offset + 2])
+  - Math.min(pixels[offset], pixels[offset + 1], pixels[offset + 2])
+) / 255;
 
 test('strength zero preserves every channel exactly', () => {
   const source = image(12, 34, 56, 78, 240, 220, 200, 255);
@@ -55,7 +66,30 @@ test('strength 100 changes neutral, red, and blue while retaining highlight deta
   const output = processImageData(source, { strength: 100 });
   assert.notDeepEqual([...output.data], [...source.data]);
   assert.ok(output.data[12] < 255 && output.data[13] < 255 && output.data[14] < 255);
+  assert.ok(output.data[12] > output.data[13]);
+  assert.ok(output.data[13] > output.data[14]);
   assert.equal(output.data[3], 255);
+});
+
+test('v0.2 deepens blacks without crushing nearby shadows and preserves highlight separation', () => {
+  const source = image(
+    8, 8, 8, 255,
+    18, 18, 18, 255,
+    242, 238, 232, 255,
+    250, 246, 240, 255,
+  );
+  const output = processEtn100ImageData(source, { clarityRadius: 0 }).data;
+
+  assert.ok(average(output, 0) < 8);
+  assert.ok(average(output, 4) < 18);
+  assert.ok(output[4] > output[0] && output[5] > output[1] && output[6] > output[2]);
+  assert.ok(average(output, 4) - average(output, 0) >= 4);
+
+  assert.ok(output[8] < 255 && output[9] < 255 && output[10] < 255);
+  assert.ok(output[12] < 255 && output[13] < 255 && output[14] < 255);
+  assert.ok(output[8] > output[9] && output[9] > output[10]);
+  assert.ok(output[12] > output[13] && output[13] > output[14]);
+  assert.ok(average(output, 12) - average(output, 8) >= 3);
 });
 
 test('vibrance gives a larger saturation lift to muted colors than saturated colors', () => {
@@ -119,4 +153,20 @@ test('skin stays natural while high-chroma dark brick keeps red-brown depth', ()
   assert.ok(brickChromaLift > skinChromaLift);
   assert.ok(brickAfter[0] >= 8 && brickAfter[0] <= 35);
   assert.ok(brickAfter[2] <= brickBefore[2]);
+});
+
+test('dark high-chroma wood and soil remain red-brown instead of receiving full skin protection', () => {
+  const source = image(127, 56, 24, 255, 91, 44, 24, 255);
+  const output = processEtn100ImageData(source, { clarityRadius: 0 }).data;
+  const wood = pixelHsl(output, 0);
+  const soil = pixelHsl(output, 4);
+
+  assert.ok(wood[0] >= 5 && wood[0] <= 32);
+  assert.ok(wood[1] >= 0.72);
+  assert.ok(wood[2] >= 0.2 && wood[2] <= 0.34);
+  assert.ok(byteChroma(output, 0) >= 0.42);
+  assert.ok(soil[0] >= 3 && soil[0] <= 30);
+  assert.ok(soil[1] >= 0.65);
+  assert.ok(soil[2] >= 0.12 && soil[2] <= 0.27);
+  assert.ok(byteChroma(output, 4) >= 0.24);
 });

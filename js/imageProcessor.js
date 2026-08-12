@@ -34,12 +34,13 @@ function combinedSettings(preset, adjustments) {
 function tonalAdjust(value, light, settings) {
   const exposure = 2 ** (settings.exposure / 100 * 2);
   let output = value * exposure;
-  output = (output - 0.5) * (1 + settings.contrast / 100) + 0.5;
+  const endpointWeight = clamp(4 * light * (1 - light));
+  output += (output - 0.5) * settings.contrast / 100 * endpointWeight;
   const shadowWeight = (1 - light) ** 2;
   const highlightWeight = light ** 2;
-  output += settings.shadows / 100 * shadowWeight * 0.32;
+  output += settings.shadows / 100 * shadowWeight * endpointWeight * 0.32;
   output += settings.highlights / 100 * highlightWeight * 0.28;
-  output += settings.blacks / 100 * (1 - light) ** 4 * 0.24;
+  output += settings.blacks / 100 * (1 - light) ** 4 * endpointWeight * 0.24;
   output += settings.whites / 100 * light ** 4 * 0.2;
   return output;
 }

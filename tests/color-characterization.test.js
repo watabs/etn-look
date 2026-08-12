@@ -13,6 +13,9 @@ const image = (red, green, blue) => ({
 const parseHex = (hex) => hex.match(/[0-9a-f]{2}/gi).map((channel) => Number.parseInt(channel, 16));
 
 const chromaOf = (channels) => (Math.max(...channels) - Math.min(...channels)) / 255;
+const relativeLuminanceOf = ([red, green, blue]) => (
+  red * 0.2126 + green * 0.7152 + blue * 0.0722
+) / 255;
 
 function processSwatches(swatches) {
   return Object.fromEntries(Object.entries(swatches).map(([name, hex]) => {
@@ -23,6 +26,7 @@ function processSwatches(swatches) {
       output,
       chromaDelta: chromaOf(output) - chromaOf(input),
       outputHue: rgbToHsl(...output.map((channel) => channel / 255))[0],
+      outputLuminance: relativeLuminanceOf(output),
     }];
   }));
 }
@@ -66,4 +70,6 @@ test('cyan and green receive less chroma expansion than red and magenta', () => 
   assert.ok(results.green.chromaDelta <= 0.04);
   assert.ok(results.red.outputHue >= 345 || results.red.outputHue <= 5);
   assert.ok(results.magenta.outputHue >= 300 && results.magenta.outputHue <= 335);
+  assert.ok(results.green.outputHue >= 105 && results.green.outputHue <= 125);
+  assert.ok(results.green.outputLuminance >= 0.4 && results.green.outputLuminance <= 0.48);
 });
