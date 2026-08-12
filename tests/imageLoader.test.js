@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { decodeImage, detectImageFormat, orientationTransform } from '../js/imageLoader.js';
+import { decodeImage, detectImageFormat, disposeDecodedImage, orientationTransform, workerResultToDecoded } from '../js/imageLoader.js';
 
 const file = (bytes, name, type = '') => new File([new Uint8Array(bytes)], name, { type });
 
@@ -50,13 +50,39 @@ test('native and fallback decode paths normalize orientation exactly once', asyn
   const fallback = await decodeImage(input, {
     readMetadata: async () => metadata,
     nativeDecode: async () => { throw new Error('native unavailable'); },
-    fallbackDecode: async () => ({ source: { marker: 'raw', width: 4, height: 3 }, width: 4, height: 3, orientationApplied: false }),
+    fallbackDecode: async () => ({ source: upright, width: 3, height: 4, orientationApplied: true }),
     normalizeOrientation,
   });
   assert.equal(fallback.source.marker, 'upright');
   assert.equal(fallback.decoder, 'heic-worker');
-  assert.equal(normalizeCalls, 1);
+  assert.equal(normalizeCalls, 0);
   assert.equal(fallback.orientationApplied, true);
+});
+
+test('a decoder that explicitly returns raw pixels is normalized once', async () => {
+  const input = file([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63], 'raw.heic');
+  let normalizeCalls = 0;
+  const result = await decodeImage(input, {
+    readMetadata: async () => ({ Orientation: 6 }),
+    nativeDecode: async () => { throw new Error('native unavailable'); },
+    fallbackDecode: async () => ({ source: { marker: 'raw' }, width: 4, height: 3, orientationApplied: false }),
+    normalizeOrientation: async () => {
+      normalizeCalls += 1;
+      return { source: { marker: 'upright' }, width: 3, height: 4 };
+    },
+  });
+  assert.equal(normalizeCalls, 1);
+  assert.equal(result.source.marker, 'upright');
+});
+
+test('libheif worker results are marked as orientation-applied to prevent double rotation', () => {
+  const bitmap = { width: 3024, height: 4032 };
+  assert.deepEqual(workerResultToDecoded({ bitmap, width: 3024, height: 4032 }), {
+    source: bitmap,
+    width: 3024,
+    height: 4032,
+    orientationApplied: true,
+  });
 });
 
 test('unsupported HEIF decoder errors are mapped to an explicit code', async () => {
@@ -66,4 +92,10 @@ test('unsupported HEIF decoder errors are mapped to an explicit code', async () 
     nativeDecode: async () => { throw new Error('native unavailable'); },
     fallbackDecode: async () => { throw new Error('No decoder for this image format'); },
   }), (error) => error.code === 'UNSUPPORTED_HEIF_VARIANT' && /静止画/.test(error.message));
+});
+
+test('decoded bitmap resources are closed when released', () => {
+  let closed = 0;
+  disposeDecodedImage({ source: { close: () => { closed += 1; } } });
+  assert.equal(closed, 1);
 });

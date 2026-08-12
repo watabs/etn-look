@@ -100,6 +100,16 @@ async function nativeDecode(file) {
 }
 
 let workerSequence = 0;
+export function workerResultToDecoded(result) {
+  return {
+    source: result.bitmap,
+    width: result.width,
+    height: result.height,
+    // libheif applies HEIF irot/imir transforms while decoding.
+    orientationApplied: true,
+  };
+}
+
 async function fallbackDecode(file, options = {}) {
   const worker = options.workerFactory
     ? options.workerFactory()
@@ -114,12 +124,7 @@ async function fallbackDecode(file, options = {}) {
         if (event.data.id !== id) return;
         options.signal?.removeEventListener('abort', onAbort);
         if (!event.data.ok) reject(new Error(event.data.message));
-        else resolve({
-          source: event.data.bitmap,
-          width: event.data.width,
-          height: event.data.height,
-          orientationApplied: false,
-        });
+        else resolve(workerResultToDecoded(event.data));
       }, { once: true });
       worker.addEventListener('error', (event) => reject(event.error ?? new Error(event.message)), { once: true });
       worker.postMessage({ id, buffer, type: file.type }, [buffer]);

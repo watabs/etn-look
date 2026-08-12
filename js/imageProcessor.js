@@ -70,9 +70,18 @@ function applyClarity(data, width, height, amount, radius) {
   if (!amount || radius < 1) return data;
   const source = new Uint8ClampedArray(data);
   const lightness = new Float32Array(width * height);
+  const integralWidth = width + 1;
+  const integral = new Float64Array(integralWidth * (height + 1));
   for (let pixel = 0; pixel < lightness.length; pixel += 1) {
     const offset = pixel * 4;
     lightness[pixel] = luminance(source[offset], source[offset + 1], source[offset + 2]);
+  }
+  for (let y = 0; y < height; y += 1) {
+    let rowSum = 0;
+    for (let x = 0; x < width; x += 1) {
+      rowSum += lightness[y * width + x];
+      integral[(y + 1) * integralWidth + x + 1] = integral[y * integralWidth + x + 1] + rowSum;
+    }
   }
   const strength = amount / 100 * 0.72;
   for (let y = 0; y < height; y += 1) {
@@ -81,14 +90,11 @@ function applyClarity(data, width, height, amount, radius) {
     for (let x = 0; x < width; x += 1) {
       const left = Math.max(0, x - radius);
       const right = Math.min(width - 1, x + radius);
-      let sum = 0;
-      let count = 0;
-      for (let sampleY = top; sampleY <= bottom; sampleY += 1) {
-        for (let sampleX = left; sampleX <= right; sampleX += 1) {
-          sum += lightness[sampleY * width + sampleX];
-          count += 1;
-        }
-      }
+      const sum = integral[(bottom + 1) * integralWidth + right + 1]
+        - integral[top * integralWidth + right + 1]
+        - integral[(bottom + 1) * integralWidth + left]
+        + integral[top * integralWidth + left];
+      const count = (right - left + 1) * (bottom - top + 1);
       const pixel = y * width + x;
       const offset = pixel * 4;
       let detail = (lightness[pixel] - sum / count) * strength;

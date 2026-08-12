@@ -54,7 +54,7 @@ function setBusy(busy) {
 
 function updateCompare(value = state.compareValue) {
   state.compareValue = Number(value);
-  elements.processedClip.style.width = `${state.compareValue}%`;
+  elements.processedClip.style.clipPath = `inset(0 ${100 - state.compareValue}% 0 0)`;
   elements.compareHandle.style.left = `${state.compareValue}%`;
   elements.compareHandle.hidden = state.compareValue === 0 || state.compareValue === 100;
 }
@@ -98,8 +98,6 @@ function drawOriginalPreview(decoded) {
   const context = elements.originalCanvas.getContext('2d', { willReadFrequently: true });
   context.drawImage(decoded.source, 0, 0, decoded.width, decoded.height, 0, 0, size.width, size.height);
   state.previewData = context.getImageData(0, 0, size.width, size.height);
-  elements.processedCanvas.style.width = `${size.width}px`;
-  elements.processedCanvas.style.height = `${size.height}px`;
   schedulePreview();
 }
 
