@@ -107,23 +107,52 @@ function applyClarity(data, width, height, amount, radius) {
   return data;
 }
 
-export function processImageData(imageData, options = {}) {
-  const strength = clamp((options.strength ?? 100) / 100);
-  const output = new Uint8ClampedArray(imageData.data);
-  if (strength === 0) return { data: output, width: imageData.width, height: imageData.height };
+function cloneImageData(imageData) {
+  return {
+    data: new Uint8ClampedArray(imageData.data),
+    width: imageData.width,
+    height: imageData.height,
+  };
+}
 
+function resolveClarityRadius(imageData, options) {
+  return options.clarityRadius
+    ?? Math.max(1, Math.min(8, Math.round(Math.max(imageData.width, imageData.height) / 1200 * 2)));
+}
+
+export function processEtn100ImageData(imageData, options = {}) {
+  const output = new Uint8ClampedArray(imageData.data);
   const preset = { ...ETN_INSPIRED, ...(options.preset ?? {}) };
   const settings = combinedSettings(preset, options.adjustments);
   for (let index = 0; index < output.length; index += 4) {
     const processed = processPixel(output[index], output[index + 1], output[index + 2], preset, settings);
-    output[index] = output[index] + (processed[0] * 255 - output[index]) * strength;
-    output[index + 1] = output[index + 1] + (processed[1] * 255 - output[index + 1]) * strength;
-    output[index + 2] = output[index + 2] + (processed[2] * 255 - output[index + 2]) * strength;
+    output[index] = processed[0] * 255;
+    output[index + 1] = processed[1] * 255;
+    output[index + 2] = processed[2] * 255;
   }
-  const clarityRadius = options.clarityRadius
-    ?? Math.max(1, Math.min(8, Math.round(Math.max(imageData.width, imageData.height) / 1200 * 2)));
-  applyClarity(output, imageData.width, imageData.height, settings.clarity, clarityRadius);
+  applyClarity(output, imageData.width, imageData.height, settings.clarity, resolveClarityRadius(imageData, options));
   return { data: output, width: imageData.width, height: imageData.height };
+}
+
+export function blendImageData(originalImageData, etn100ImageData, strength = 100) {
+  if (originalImageData.width !== etn100ImageData.width || originalImageData.height !== etn100ImageData.height) {
+    throw new RangeError('Blend dimensions must match');
+  }
+  const amount = clamp(strength / 100);
+  const output = new Uint8ClampedArray(originalImageData.data);
+  if (amount === 0) return { data: output, width: originalImageData.width, height: originalImageData.height };
+  for (let index = 0; index < output.length; index += 4) {
+    for (let channel = 0; channel < 3; channel += 1) {
+      output[index + channel] = originalImageData.data[index + channel]
+        + (etn100ImageData.data[index + channel] - originalImageData.data[index + channel]) * amount;
+    }
+  }
+  return { data: output, width: originalImageData.width, height: originalImageData.height };
+}
+
+export function processImageData(imageData, options = {}) {
+  if ((options.strength ?? 100) === 0) return cloneImageData(imageData);
+  return blendImageData(imageData, processEtn100ImageData(imageData, options), options.strength ?? 100);
 }
 
 export function createTilePlan(width, height, tileHeight = 256, radius = 0) {
