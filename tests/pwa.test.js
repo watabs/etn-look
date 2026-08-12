@@ -12,8 +12,16 @@ test('manifest is scoped to a GitHub Pages subpath and has install icons', async
   assert.ok(manifest.icons.every((icon) => !icon.src.startsWith('/')));
 });
 
+test('Version 0.2 metadata identifies the current release without adding visible UI', async () => {
+  const packageMetadata = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  assert.equal(packageMetadata.version, '0.2.0');
+  assert.match(html, /<meta name="application-version" content="0\.2\.0">/);
+});
+
 test('every service-worker app-shell entry is relative and exists', async () => {
   const source = await readFile(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.match(source, /const CACHE_NAME = 'etn-look-v0\.2\.0';/);
   const match = source.match(/const APP_SHELL = (\[[\s\S]*?\]);/);
   assert.ok(match, 'APP_SHELL array is missing');
   const assets = JSON.parse(match[1].replaceAll("'", '"'));
@@ -21,6 +29,7 @@ test('every service-worker app-shell entry is relative and exists', async () => 
     assert.ok(asset.startsWith('./'), `${asset} must be scope-relative`);
     await access(new URL(`../${asset.slice(2)}`, import.meta.url));
   }
+  assert.ok(assets.includes('./js/previewRenderer.js'));
   assert.doesNotMatch(source, /fetch\(['"]https?:\/\//);
 });
 

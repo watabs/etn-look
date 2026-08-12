@@ -1,5 +1,5 @@
-const CACHE_NAME = 'etn-look-v0.1.0';
-const APP_SHELL = ['./', './index.html', './css/style.css', './js/app.js', './js/colorMath.js', './js/exporter.js', './js/heic-worker.js', './js/imageLoader.js', './js/imageProcessor.js', './js/presets.js', './vendor/exifr-lite.umd.js', './vendor/heic-to.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE_NAME = 'etn-look-v0.2.0';
+const APP_SHELL = ['./', './index.html', './css/style.css', './js/app.js', './js/colorMath.js', './js/exporter.js', './js/heic-worker.js', './js/imageLoader.js', './js/imageProcessor.js', './js/presets.js', './js/previewRenderer.js', './vendor/exifr-lite.umd.js', './vendor/heic-to.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
