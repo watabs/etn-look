@@ -11,7 +11,7 @@ Release environment: macOS 26.6.1 (25G76), Node 22.22.3, Playwright 1.62.1, bund
 - PASS — HEIF signature, unsupported variant, corruption/decoder, and memory error paths are mapped explicitly.
 - PASS — ETN processing changes representative neutral, red, blue, and highlight pixels; Strength 0 is byte-identical to the decoded original and Strength 100 applies ETN plus relative adjustments.
 - PASS — Strength changes only compositor opacity: a 101-value sweep retained one ETN100 preview draw; Adjust then increased the draw count from 1 to 2.
-- PASS — Original pointer press/release/cancel and keyboard press/release restore the selected comparison state; comparison range/keyboard behavior and all 12 Adjust controls are exercised.
+- PASS — Original pointer press/release/cancel and keyboard press/release restore the selected comparison state; comparison range/keyboard behavior is exercised. The UI contract verifies that all 12 Adjust controls are present; browser behavior changes Magenta to +20 and verifies Contrast +35 redraws the processed preview.
 - PASS — Halo tile output is byte-identical to a single-pass clarity result at boundaries; allocation failure performs one disclosed reduced-size retry without changing the source.
 - PASS — Node and Playwright runs reported no JavaScript page errors in tested workflows.
 
@@ -28,7 +28,7 @@ Release environment: macOS 26.6.1 (25G76), Node 22.22.3, Playwright 1.62.1, bund
 
 - PASS — Real iPhone 11 Pro Max HEIC `IMG_5195.HEIC` (ianare/exif-samples, user-contributed samples released CC BY-SA 4.0; SHA-256 `d9b9ebe21c4127080414f2b86f6ecb900dc2ca902be82b39be93b61ccb622680`) used the local `heic-to` Worker fallback in Chromium. The UI reported `HEICを端末内で変換しました`, displayed portrait at a 929×1200 preview, and exported 2566×3313 at Strength 40 in 8.03 s with no page error.
 - LIMIT — Direct Chromium `createImageBitmap` native decode of that fixture returned `The source image could not be decoded.` Native HEIC was therefore unavailable in this browser/environment; the actual Worker fallback is the verified release route here.
-- PASS — Shared native and Worker decoder contract tests mark upright decoder results orientation-applied, preventing a second rotation; raw decoder output is normalized exactly once. The real fallback preview/export both remained portrait (2566×3313), so orientation was applied once end to end.
+- PASS — Synthetic shared-contract tests verify native and Worker results already marked upright are not normalized again, while explicitly raw output is normalized once. Structural checks cover orientations 1–8 (six-element matrices and dimension swaps for 5–8), with the exact matrix asserted for orientation 6. The actual `IMG_5195.HEIC` fixture has identity/no nontrivial orientation; its Worker preview/export stayed upright and portrait (2566×3313) with no observed double rotation, but it does not exercise a real nonzero-orientation rotation.
 
 ## Six-photo visual calibration at identical Strength 100
 
