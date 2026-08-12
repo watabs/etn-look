@@ -56,7 +56,7 @@ export async function exportJpeg(decodedImage, settings = {}, callbacks = {}) {
   callbacks.onPlan?.(initialPlan);
   const canvasFactory = settings.canvasFactory ?? defaultCanvasFactory;
   const retryPlan = estimateSafeDimensions(decodedImage.width, decodedImage.height, {
-    maxDimension: Math.max(1, Math.floor(initialPlan.width * 0.8)),
+    maxDimension: Math.max(1, Math.floor(Math.max(initialPlan.width, initialPlan.height) * 0.8)),
     maxPixels: Math.max(1, Math.floor(initialPlan.width * initialPlan.height * 0.64)),
   });
   const plans = [initialPlan, retryPlan];

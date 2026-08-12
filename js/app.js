@@ -1,6 +1,7 @@
 import { estimateSafeDimensions, exportJpeg, getConservativeCapabilities } from './exporter.js';
 import { decodeImage, disposeDecodedImage } from './imageLoader.js';
-import { processImageData } from './imageProcessor.js';
+import { paintJpegMatte, processEtn100ImageData } from './imageProcessor.js';
+import { createPreviewRenderer } from './previewRenderer.js';
 
 const adjustmentNames = [
   'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks',
@@ -30,8 +31,6 @@ const elements = {
 const state = {
   decoded: null,
   previewData: null,
-  renderFrame: 0,
-  renderGeneration: 0,
   loadGeneration: 0,
   compareValue: 100,
   isBusy: false,
@@ -40,6 +39,16 @@ const state = {
 function adjustments() {
   return Object.fromEntries(adjustmentNames.map((name) => [name, Number(document.querySelector(`#${name}`).value)]));
 }
+
+const previewRenderer = createPreviewRenderer({
+  process: (source, { adjustments: renderAdjustments }) => processEtn100ImageData(source, {
+    adjustments: renderAdjustments,
+  }),
+  draw: (processed) => {
+    const context = elements.processedCanvas.getContext('2d');
+    context.putImageData(new ImageData(processed.data, processed.width, processed.height), 0, 0);
+  },
+});
 
 function setStatus(message = '', isError = false) {
   elements.status.textContent = message;
@@ -74,21 +83,6 @@ function fitPreview(width, height) {
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
-function schedulePreview() {
-  const generation = ++state.renderGeneration;
-  cancelAnimationFrame(state.renderFrame);
-  state.renderFrame = requestAnimationFrame(() => {
-    if (!state.previewData || generation !== state.renderGeneration) return;
-    const processed = processImageData(state.previewData, {
-      strength: Number(elements.strength.value),
-      adjustments: adjustments(),
-    });
-    if (generation !== state.renderGeneration) return;
-    const context = elements.processedCanvas.getContext('2d');
-    context.putImageData(new ImageData(processed.data, processed.width, processed.height), 0, 0);
-  });
-}
-
 function drawOriginalPreview(decoded) {
   const size = fitPreview(decoded.width, decoded.height);
   for (const canvas of [elements.originalCanvas, elements.processedCanvas]) {
@@ -96,14 +90,18 @@ function drawOriginalPreview(decoded) {
     canvas.height = size.height;
   }
   const context = elements.originalCanvas.getContext('2d', { willReadFrequently: true });
+  paintJpegMatte(context, size.width, size.height);
   context.drawImage(decoded.source, 0, 0, decoded.width, decoded.height, 0, 0, size.width, size.height);
   state.previewData = context.getImageData(0, 0, size.width, size.height);
-  schedulePreview();
+  previewRenderer.setSource(state.previewData);
+  previewRenderer.setStrength(elements.processedClip, elements.strength.value);
+  previewRenderer.schedule(adjustments());
 }
 
 async function loadFile(file) {
   if (!file) return;
   const generation = ++state.loadGeneration;
+  previewRenderer.invalidate();
   setBusy(true);
   setStatus('写真を読み込んでいます…');
   try {
@@ -153,7 +151,7 @@ elements.dropZone.addEventListener('drop', (event) => loadFile(event.dataTransfe
 
 elements.strength.addEventListener('input', () => {
   elements.strengthValue.value = elements.strength.value;
-  schedulePreview();
+  previewRenderer.setStrength(elements.processedClip, elements.strength.value);
 });
 
 for (const name of adjustmentNames) {
@@ -161,7 +159,7 @@ for (const name of adjustmentNames) {
   const output = document.querySelector(`output[for="${name}"]`);
   input.addEventListener('input', () => {
     output.value = input.value;
-    schedulePreview();
+    previewRenderer.schedule(adjustments());
   });
 }
 
@@ -222,7 +220,7 @@ elements.exportButton.addEventListener('click', async () => {
 });
 
 window.addEventListener('beforeunload', () => {
-  cancelAnimationFrame(state.renderFrame);
+  previewRenderer.invalidate();
   disposeDecodedImage(state.decoded);
 });
 

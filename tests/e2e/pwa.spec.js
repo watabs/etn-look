@@ -7,10 +7,11 @@ test('app shell reloads offline after service worker activation', async ({ brows
   await page.goto('http://127.0.0.1:4173/');
   await page.evaluate(() => navigator.serviceWorker.ready);
   const cached = await page.evaluate(async () => {
-    const cache = await caches.open('etn-look-v0.1.0');
+    const cache = await caches.open('etn-look-v0.2.0');
     return (await cache.keys()).map((request) => new URL(request.url).pathname);
   });
   expect(cached).toContain('/vendor/heic-to.js');
+  expect(cached).toContain('/js/previewRenderer.js');
   expect(cached).toContain('/index.html');
   await context.setOffline(true);
   await page.reload();

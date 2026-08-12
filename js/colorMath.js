@@ -56,6 +56,24 @@ export function hueWeight(hue, center, width) {
   return 0.5 + 0.5 * Math.cos(Math.PI * distance / width);
 }
 
+export function smoothRangeWeight(value, outerLow, innerLow, innerHigh, outerHigh) {
+  if (value <= outerLow || value >= outerHigh) return 0;
+  if (value >= innerLow && value <= innerHigh) return 1;
+  const progress = value < innerLow
+    ? clamp((value - outerLow) / (innerLow - outerLow))
+    : clamp((outerHigh - value) / (outerHigh - innerHigh));
+  return progress * progress * (3 - 2 * progress);
+}
+
+export function skinProtectionWeight(hue, saturation, lightness) {
+  const hueGate = hueWeight(hue, 32, 46);
+  const saturationGate = smoothRangeWeight(saturation, 0.04, 0.1, 0.55, 0.72);
+  const ordinaryLightnessGate = smoothRangeWeight(lightness, 0.08, 0.28, 0.78, 0.9);
+  const lowChromaShadowRescue = smoothRangeWeight(saturation, 0.04, 0.08, 0.18, 0.38);
+  const lightnessGate = Math.max(ordinaryLightnessGate, lowChromaShadowRescue);
+  return hueGate * saturationGate * lightnessGate;
+}
+
 export function luminance(red, green, blue) {
   return red * 0.2126 + green * 0.7152 + blue * 0.0722;
 }

@@ -33,7 +33,7 @@ function jpegDimensions(buffer) {
   throw new Error('JPEG dimensions not found');
 }
 
-test('4000x6000 export preserves full resolution with ETN processing', async ({ page }, testInfo) => {
+test('4000x6000 export preserves full resolution at Strength 40', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium-desktop', 'desktop stress case');
   test.setTimeout(180_000);
   const errors = [];
@@ -43,6 +43,8 @@ test('4000x6000 export preserves full resolution with ETN processing', async ({ 
   await page.locator('#file-input').setInputFiles({ name: 'photo-24mp.png', mimeType: 'image/png', buffer: png });
   await expect(page.locator('#editor')).toBeVisible();
   await expect(page.locator('#export-size')).toContainText('4000 × 6000');
+  await page.locator('#strength').fill('40');
+  await expect(page.locator('#processed-clip')).toHaveCSS('opacity', '0.4');
   await page.locator('#quality').selectOption('90');
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#export-button').click();
@@ -53,7 +55,7 @@ test('4000x6000 export preserves full resolution with ETN processing', async ({ 
   expect(errors).toEqual([]);
 });
 
-test('8064x6048 mobile export reduces explicitly and completes without a crash', async ({ page }, testInfo) => {
+test('8064x6048 mobile export at Strength 40 reduces explicitly and completes without a crash', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'mobile-chrome', 'mobile stress case');
   test.setTimeout(180_000);
   const errors = [];
@@ -63,7 +65,8 @@ test('8064x6048 mobile export reduces explicitly and completes without a crash',
   await page.locator('#file-input').setInputFiles({ name: 'photo-48mp.png', mimeType: 'image/png', buffer: png });
   await expect(page.locator('#editor')).toBeVisible();
   await expect(page.locator('#export-size')).toContainText('端末上限のため');
-  await page.locator('#strength').fill('0');
+  await page.locator('#strength').fill('40');
+  await expect(page.locator('#processed-clip')).toHaveCSS('opacity', '0.4');
   await page.locator('#quality').selectOption('90');
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#export-button').click();

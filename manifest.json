@@ -1,6 +1,7 @@
 {
   "name": "ETN Look",
   "short_name": "ETN Look",
+  "version": "0.2.0",
   "description": "Client-side ETN Inspired photo grading",
   "start_url": "./",
   "scope": "./",
