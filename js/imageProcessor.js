@@ -66,6 +66,41 @@ function processPixel(redByte, greenByte, blueByte, preset, settings) {
   return hslToRgb(hue, clamp(saturation), clamp(luminanceValue)).map((value) => clamp(value));
 }
 
+function applyClarity(data, width, height, amount, radius) {
+  if (!amount || radius < 1) return data;
+  const source = new Uint8ClampedArray(data);
+  const lightness = new Float32Array(width * height);
+  for (let pixel = 0; pixel < lightness.length; pixel += 1) {
+    const offset = pixel * 4;
+    lightness[pixel] = luminance(source[offset], source[offset + 1], source[offset + 2]);
+  }
+  const strength = amount / 100 * 0.72;
+  for (let y = 0; y < height; y += 1) {
+    const top = Math.max(0, y - radius);
+    const bottom = Math.min(height - 1, y + radius);
+    for (let x = 0; x < width; x += 1) {
+      const left = Math.max(0, x - radius);
+      const right = Math.min(width - 1, x + radius);
+      let sum = 0;
+      let count = 0;
+      for (let sampleY = top; sampleY <= bottom; sampleY += 1) {
+        for (let sampleX = left; sampleX <= right; sampleX += 1) {
+          sum += lightness[sampleY * width + sampleX];
+          count += 1;
+        }
+      }
+      const pixel = y * width + x;
+      const offset = pixel * 4;
+      let detail = (lightness[pixel] - sum / count) * strength;
+      if (detail > 0) detail *= clamp((250 - lightness[pixel]) / 40);
+      data[offset] = source[offset] + detail;
+      data[offset + 1] = source[offset + 1] + detail;
+      data[offset + 2] = source[offset + 2] + detail;
+    }
+  }
+  return data;
+}
+
 export function processImageData(imageData, options = {}) {
   const strength = clamp((options.strength ?? 100) / 100);
   const output = new Uint8ClampedArray(imageData.data);
@@ -79,5 +114,76 @@ export function processImageData(imageData, options = {}) {
     output[index + 1] = output[index + 1] + (processed[1] * 255 - output[index + 1]) * strength;
     output[index + 2] = output[index + 2] + (processed[2] * 255 - output[index + 2]) * strength;
   }
+  const clarityRadius = options.clarityRadius
+    ?? Math.max(1, Math.min(8, Math.round(Math.max(imageData.width, imageData.height) / 1200 * 2)));
+  applyClarity(output, imageData.width, imageData.height, settings.clarity, clarityRadius);
   return { data: output, width: imageData.width, height: imageData.height };
+}
+
+export function createTilePlan(width, height, tileHeight = 256, radius = 0) {
+  if (width < 1 || height < 1 || tileHeight < 1 || radius < 0) throw new RangeError('Invalid tile dimensions');
+  const tiles = [];
+  for (let writeY = 0; writeY < height; writeY += tileHeight) {
+    const writeHeight = Math.min(tileHeight, height - writeY);
+    const readY = Math.max(0, writeY - radius);
+    const readBottom = Math.min(height, writeY + writeHeight + radius);
+    tiles.push({
+      readY,
+      readHeight: readBottom - readY,
+      writeY,
+      writeHeight,
+      cropTop: writeY - readY,
+    });
+  }
+  return tiles;
+}
+
+export function processImageDataInTiles(imageData, options = {}) {
+  const radius = options.clarityRadius ?? 0;
+  const output = new Uint8ClampedArray(imageData.data.length);
+  for (const tile of createTilePlan(imageData.width, imageData.height, options.tileHeight ?? 256, radius)) {
+    const start = tile.readY * imageData.width * 4;
+    const end = (tile.readY + tile.readHeight) * imageData.width * 4;
+    const processed = processImageData({
+      data: imageData.data.slice(start, end),
+      width: imageData.width,
+      height: tile.readHeight,
+    }, { ...options, clarityRadius: radius });
+    const cropStart = tile.cropTop * imageData.width * 4;
+    const cropEnd = cropStart + tile.writeHeight * imageData.width * 4;
+    output.set(processed.data.slice(cropStart, cropEnd), tile.writeY * imageData.width * 4);
+  }
+  return { data: output, width: imageData.width, height: imageData.height };
+}
+
+export async function processCanvasInTiles(source, destinationContext, dimensions, options = {}) {
+  const { width, height, sourceWidth = width, sourceHeight = height } = dimensions;
+  const radius = options.clarityRadius
+    ?? Math.max(1, Math.min(8, Math.round(Math.max(width, height) / 1200 * 2)));
+  const tiles = createTilePlan(width, height, options.tileHeight ?? 256, radius);
+  const createCanvas = options.createCanvas ?? ((canvasWidth, canvasHeight) => {
+    if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(canvasWidth, canvasHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasWidth;
+    canvas.height = canvasHeight;
+    return canvas;
+  });
+  const yieldToMain = options.yieldToMain ?? (() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+  for (let index = 0; index < tiles.length; index += 1) {
+    const tile = tiles[index];
+    const scratch = createCanvas(width, tile.readHeight);
+    const context = scratch.getContext('2d', { willReadFrequently: true });
+    const sourceY = tile.readY / height * sourceHeight;
+    const sourceTileHeight = tile.readHeight / height * sourceHeight;
+    context.drawImage(source, 0, sourceY, sourceWidth, sourceTileHeight, 0, 0, width, tile.readHeight);
+    const input = context.getImageData(0, 0, width, tile.readHeight);
+    const processed = processImageData(input, { ...options, clarityRadius: radius });
+    const cropped = context.createImageData(width, tile.writeHeight);
+    const cropStart = tile.cropTop * width * 4;
+    cropped.data.set(processed.data.subarray(cropStart, cropStart + cropped.data.length));
+    destinationContext.putImageData(cropped, 0, tile.writeY);
+    options.onProgress?.((index + 1) / tiles.length);
+    await yieldToMain();
+  }
 }
