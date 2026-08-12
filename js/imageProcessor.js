@@ -7,6 +7,7 @@ import {
   luminance,
   rgbToHsl,
   skinProtectionWeight,
+  smoothRangeWeight,
 } from './colorMath.js';
 
 const identityCurve = Object.freeze([[0, 0], [1, 1]]);
@@ -17,6 +18,14 @@ const SKIN_PROTECTION_RETAIN = Object.freeze({
   vibrance: 0.2,
   hueBand: 0.2,
 });
+const SHADOW_SKIN_HUE_RESTORE = 0.75;
+
+export const JPEG_MATTE = '#000000';
+
+export function paintJpegMatte(context, width, height) {
+  context.fillStyle = JPEG_MATTE;
+  context.fillRect(0, 0, width, height);
+}
 
 const protectionAttenuation = (weight, retainedAmount) => 1 - weight * (1 - retainedAmount);
 const isRedOrMagentaBand = (center) => {
@@ -51,14 +60,14 @@ function mixGrade(channels, color, amount, weight) {
 
 function processPixel(redByte, greenByte, blueByte, preset, settings) {
   const original = [redByte / 255, greenByte / 255, blueByte / 255];
+  const inputHsl = rgbToHsl(...original);
   const originalLight = luminance(...original);
   let channels = original.map((value) => tonalAdjust(value, originalLight, settings));
 
   const curves = preset.toneCurve ?? {};
   channels = channels.map((value, index) => applyToneCurve(value, curves[['red', 'green', 'blue'][index]] ?? identityCurve));
 
-  const preGradeHsl = rgbToHsl(...channels.map((value) => clamp(value)));
-  const skinWeight = skinProtectionWeight(...preGradeHsl);
+  const skinWeight = skinProtectionWeight(...inputHsl);
 
   const temperature = settings.temperature / 100 * 0.09;
   const tint = settings.tint / 100 * 0.065
@@ -84,11 +93,6 @@ function processPixel(redByte, greenByte, blueByte, preset, settings) {
   }
 
   let [hue, saturation, luminanceValue] = rgbToHsl(...channels.map((value) => clamp(value)));
-  const saturationAmount = settings.saturation / 100;
-  const vibranceGuard = 1 - saturation;
-  saturation += saturation * saturationAmount;
-  saturation += settings.vibrance / 100 * vibranceGuard * 0.34
-    * protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.vibrance);
   for (const band of preset.hueBands ?? []) {
     const bandProtection = isRedOrMagentaBand(band.center)
       ? protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.hueBand)
@@ -98,6 +102,16 @@ function processPixel(redByte, greenByte, blueByte, preset, settings) {
     saturation += band.saturation / 100 * weight;
     luminanceValue += band.luminance / 100 * weight;
   }
+  const saturationAmount = settings.saturation / 100;
+  saturation += saturation * saturationAmount;
+  const vibranceGuard = 1 - saturation;
+  saturation += settings.vibrance / 100 * vibranceGuard * 0.34
+    * protectionAttenuation(skinWeight, SKIN_PROTECTION_RETAIN.vibrance);
+  const shadowHueWeight = skinWeight
+    * smoothRangeWeight(inputHsl[2], -1, 0, 0.25, 0.5)
+    * SHADOW_SKIN_HUE_RESTORE;
+  const inputHueDifference = ((inputHsl[0] - hue + 540) % 360) - 180;
+  hue += inputHueDifference * shadowHueWeight;
   return hslToRgb(hue, clamp(saturation), clamp(luminanceValue)).map((value) => clamp(value));
 }
 
@@ -209,7 +223,7 @@ export function createTilePlan(width, height, tileHeight = 256, radius = 0) {
 }
 
 export function processImageDataInTiles(imageData, options = {}) {
-  const radius = options.clarityRadius ?? 0;
+  const radius = resolveClarityRadius(imageData, options);
   const output = new Uint8ClampedArray(imageData.data.length);
   for (const tile of createTilePlan(imageData.width, imageData.height, options.tileHeight ?? 256, radius)) {
     const start = tile.readY * imageData.width * 4;
@@ -244,6 +258,7 @@ export async function processCanvasInTiles(source, destinationContext, dimension
     const tile = tiles[index];
     const scratch = createCanvas(width, tile.readHeight);
     const context = scratch.getContext('2d', { willReadFrequently: true });
+    paintJpegMatte(context, width, tile.readHeight);
     const sourceY = tile.readY / height * sourceHeight;
     const sourceTileHeight = tile.readHeight / height * sourceHeight;
     context.drawImage(source, 0, sourceY, sourceWidth, sourceTileHeight, 0, 0, width, tile.readHeight);

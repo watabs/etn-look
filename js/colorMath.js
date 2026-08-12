@@ -67,8 +67,10 @@ export function smoothRangeWeight(value, outerLow, innerLow, innerHigh, outerHig
 
 export function skinProtectionWeight(hue, saturation, lightness) {
   const hueGate = hueWeight(hue, 32, 46);
-  const saturationGate = smoothRangeWeight(saturation, 0.08, 0.18, 0.55, 0.72);
-  const lightnessGate = smoothRangeWeight(lightness, 0.18, 0.3, 0.78, 0.9);
+  const saturationGate = smoothRangeWeight(saturation, 0.04, 0.1, 0.55, 0.72);
+  const ordinaryLightnessGate = smoothRangeWeight(lightness, 0.08, 0.28, 0.78, 0.9);
+  const lowChromaShadowRescue = smoothRangeWeight(saturation, 0.04, 0.08, 0.18, 0.38);
+  const lightnessGate = Math.max(ordinaryLightnessGate, lowChromaShadowRescue);
   return hueGate * saturationGate * lightnessGate;
 }
 

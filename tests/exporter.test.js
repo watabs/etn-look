@@ -29,6 +29,7 @@ function copyRegion(source, sourceX, sourceY, width, height, destination, destin
 function makeCanvas(width, height) {
   const imageData = { data: new Uint8ClampedArray(width * height * 4), width, height };
   const context = {
+    fillRect() {},
     drawImage(source, sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight) {
       assert.equal(sourceWidth, destinationWidth);
       assert.equal(sourceHeight, destinationHeight);
@@ -109,6 +110,7 @@ test('export filename removes the original extension safely', () => {
 test('allocation failure triggers one disclosed reduced-size retry', async () => {
   let allocations = 0;
   const context = {
+    fillRect() {},
     drawImage() {},
     getImageData(x, y, width, height) {
       return { data: new Uint8ClampedArray(width * height * 4), width, height };
@@ -135,6 +137,56 @@ test('allocation failure triggers one disclosed reduced-size retry', async () =>
   assert.equal(retries.length, 1);
   assert.equal(result.dimensions.wasReduced, true);
   assert.ok(result.dimensions.width < 8);
+});
+
+test('retry reduction is orientation-independent for portrait and landscape equivalents', async () => {
+  const context = {
+    fillRect() {},
+    drawImage() {},
+    getImageData(x, y, width, height) {
+      return { data: new Uint8ClampedArray(width * height * 4), width, height };
+    },
+    createImageData(width, height) {
+      return { data: new Uint8ClampedArray(width * height * 4), width, height };
+    },
+    putImageData() {},
+  };
+
+  async function retryDimensions(width, height) {
+    let allocations = 0;
+    const retries = [];
+    const result = await exportJpeg({ source: {}, width, height, name: 'retry.png' }, {
+      strength: 0,
+      tileHeight: height,
+      canvasFactory: (canvasWidth, canvasHeight) => {
+        allocations += 1;
+        if (allocations === 1) throw new Error('allocation failed');
+        return {
+          width: canvasWidth,
+          height: canvasHeight,
+          getContext: () => context,
+          toBlob: (callback) => callback(new Blob(['jpeg'])),
+        };
+      },
+      scratchCanvasFactory: (canvasWidth, canvasHeight) => ({
+        width: canvasWidth,
+        height: canvasHeight,
+        getContext: () => context,
+      }),
+      capabilities: { maxDimension: 1000, maxPixels: 1_000_000 },
+      yieldToMain: async () => {},
+    }, { onRetry: (plan) => retries.push(plan) });
+    assert.equal(retries.length, 1);
+    return result.dimensions;
+  }
+
+  const portrait = await retryDimensions(400, 600);
+  const landscape = await retryDimensions(600, 400);
+
+  assert.deepEqual([portrait.width, portrait.height], [320, 480]);
+  assert.deepEqual([landscape.width, landscape.height], [480, 320]);
+  assert.equal(portrait.width * portrait.height, 400 * 600 * 0.64);
+  assert.equal(landscape.width * landscape.height, 600 * 400 * 0.64);
 });
 
 test('export tiles preserve Strength 0 and use the ETN100 midpoint at Strength 50', async () => {

@@ -75,6 +75,28 @@ async function createGradientSwatchPng(page) {
   return Buffer.from(bytes);
 }
 
+async function createTransparentImage(page, mimeType) {
+  const bytes = await page.evaluate(async ({ type }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 180;
+    const context = canvas.getContext('2d');
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = 'rgba(220, 80, 50, 0.5)';
+    context.fillRect(0, 0, 120, 90);
+    context.fillStyle = 'rgba(45, 125, 210, 0.25)';
+    context.fillRect(120, 0, 120, 90);
+    context.fillStyle = 'rgb(72, 118, 76)';
+    context.fillRect(120, 90, 120, 90);
+    context.fillStyle = 'rgb(96, 96, 96)';
+    context.fillRect(116, 86, 8, 8);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.95));
+    if (!blob) throw new Error(`${type} encoding unavailable`);
+    return [...new Uint8Array(await blob.arrayBuffer())];
+  }, { type: mimeType });
+  return Buffer.from(bytes);
+}
+
 async function waitForProcessedPreview(page) {
   await expect.poll(() => page.locator('#processed-canvas').evaluate((canvas) => (
     canvas.getContext('2d').getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data[3]
@@ -203,7 +225,21 @@ async function createClarityOraclePngs(page) {
   };
 }
 
-async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geometry, minimumSampleRadius = 1) {
+async function measurePreviewExportDifference(
+  page,
+  stageScreenshot,
+  jpeg,
+  geometry,
+  minimumSampleRadius = 1,
+  fixture = {},
+) {
+  const {
+    swatches = PREVIEW_EXPORT_SWATCHES,
+    sourceWidth = GRADIENT_WIDTH,
+    sourceHeight = GRADIENT_HEIGHT,
+    xOffsets = [-60, -48, -36, -24, -12, 0, 12, 24, 36, 48],
+    yOffsets = [-36, -18, 0, 18, 36],
+  } = fixture;
   await page.evaluate(() => {
     for (const id of ['qa-stage-screenshot', 'qa-export-jpeg']) {
       document.querySelector(`#${id}`)?.remove();
@@ -225,7 +261,7 @@ async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geome
     buffer: jpeg,
   });
 
-  return page.evaluate(async ({ boxes, swatches, sourceWidth, sourceHeight, sampleRadius }) => {
+  return page.evaluate(async ({ boxes, swatches: sampleSwatches, sourceWidth: width, sourceHeight: height, sampleRadius, xOffsets: xSamples, yOffsets: ySamples }) => {
     async function raster(inputId) {
       const bitmap = await createImageBitmap(document.querySelector(`#${inputId}`).files[0]);
       const canvas = document.createElement('canvas');
@@ -270,21 +306,19 @@ async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geome
     const canvasOriginY = (boxes.canvas.y - boxes.stage.y) * stageScaleY;
     const canvasRasterWidth = boxes.canvas.width * stageScaleX;
     const canvasRasterHeight = boxes.canvas.height * stageScaleY;
-    const stagePixelsPerSourceX = canvasRasterWidth / sourceWidth;
-    const stagePixelsPerSourceY = canvasRasterHeight / sourceHeight;
-    const exportPixelsPerSourceX = exported.width / sourceWidth;
-    const exportPixelsPerSourceY = exported.height / sourceHeight;
-    const xOffsets = [-60, -48, -36, -24, -12, 0, 12, 24, 36, 48];
-    const yOffsets = [-36, -18, 0, 18, 36];
+    const stagePixelsPerSourceX = canvasRasterWidth / width;
+    const stagePixelsPerSourceY = canvasRasterHeight / height;
+    const exportPixelsPerSourceX = exported.width / width;
+    const exportPixelsPerSourceY = exported.height / height;
     const differences = [];
     const perSwatch = [];
 
-    for (const swatch of swatches) {
+    for (const swatch of sampleSwatches) {
       const swatchDifferences = [];
-      for (const offsetY of yOffsets) {
-        for (const offsetX of xOffsets) {
-          const sourceX = swatch.x * sourceWidth + offsetX;
-          const sourceY = swatch.y * sourceHeight + offsetY;
+      for (const offsetY of ySamples) {
+        for (const offsetX of xSamples) {
+          const sourceX = swatch.x * width + offsetX;
+          const sourceY = swatch.y * height + offsetY;
           const previewRgb = averageRgb(
             stage,
             canvasOriginX + sourceX * stagePixelsPerSourceX,
@@ -324,10 +358,12 @@ async function measurePreviewExportDifference(page, stageScreenshot, jpeg, geome
     };
   }, {
     boxes: geometry,
-    swatches: PREVIEW_EXPORT_SWATCHES,
-    sourceWidth: GRADIENT_WIDTH,
-    sourceHeight: GRADIENT_HEIGHT,
+    swatches,
+    sourceWidth,
+    sourceHeight,
     sampleRadius: minimumSampleRadius,
+    xOffsets,
+    yOffsets,
   });
 }
 
@@ -572,6 +608,64 @@ test('Strength 40 composited preview stays within empirical Chromium tolerance o
     doubleClarity.meanAbsoluteRgb > CLARITY_ORACLE_TOLERANCE.meanAbsoluteRgb
       || doubleClarity.percentile95 > CLARITY_ORACLE_TOLERANCE.percentile95,
   ).toBe(true);
+});
+
+test('transparent PNG and WebP use the same opaque black matte in Preview and JPEG export', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await page.goto('./');
+  const results = [];
+  const samples = [
+    { name: 'half-alpha-red', x: 0.25, y: 0.25 },
+    { name: 'quarter-alpha-blue', x: 0.75, y: 0.25 },
+    { name: 'fully-transparent', x: 0.25, y: 0.75 },
+    { name: 'opaque-green', x: 0.75, y: 0.75 },
+  ];
+
+  for (const [extension, mimeType] of [['png', 'image/png'], ['webp', 'image/webp']]) {
+    const input = await createTransparentImage(page, mimeType);
+    await loadPhoto(page, `transparent.${extension}`, input);
+    const originalSamples = await page.locator('#original-canvas').evaluate((canvas) => {
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      return [[60, 45], [180, 45], [60, 135], [180, 135]].map(([x, y]) => (
+        [...context.getImageData(x, y, 1, 1).data]
+      ));
+    });
+    for (const sample of originalSamples) expect(sample[3]).toBe(255);
+    expect(originalSamples[2].slice(0, 3).every((channel) => channel <= 2)).toBe(true);
+
+    await setRangeValue(page, '#strength', 40);
+    await setRangeValue(page, '#compare-slider', 100);
+    await page.locator('#quality').selectOption('100');
+    const [stageBox, canvasBox] = await Promise.all([
+      page.locator('#photo-stage').boundingBox(),
+      page.locator('#original-canvas').boundingBox(),
+    ]);
+    const screenshot = await page.locator('#photo-stage').screenshot({ type: 'png', animations: 'disabled' });
+    const jpeg = await downloadJpeg(page);
+    const metrics = await measurePreviewExportDifference(
+      page,
+      screenshot,
+      jpeg,
+      { stage: stageBox, canvas: canvasBox },
+      3,
+      {
+        swatches: samples,
+        sourceWidth: 240,
+        sourceHeight: 180,
+        xOffsets: [0],
+        yOffsets: [0],
+      },
+    );
+    results.push({ extension, metrics, originalSamples });
+    expect(metrics.meanAbsoluteRgb).toBeLessThanOrEqual(6);
+    expect(metrics.percentile95).toBeLessThanOrEqual(12);
+  }
+
+  console.log(`[transparent-preview-export-metrics] ${JSON.stringify({ project: testInfo.project.name, results })}`);
+  await testInfo.attach('transparent-preview-export-metrics', {
+    body: JSON.stringify({ project: testInfo.project.name, results }, null, 2),
+    contentType: 'application/json',
+  });
 });
 
 test('drag and drop loads a supported photo', async ({ page }) => {

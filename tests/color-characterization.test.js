@@ -54,6 +54,27 @@ test('skin protection prefers skin-like chroma and lightness over brick, wood, a
   assert.ok(skin > darkWood);
 });
 
+test('skin protection covers complexion ranges without using darkness as an exclusion', () => {
+  const complexionWeights = [
+    skinProtectionWeight(26, 0.16, 0.196),
+    skinProtectionWeight(28, 0.29, 0.22),
+    skinProtectionWeight(30, 0.34, 0.37),
+    skinProtectionWeight(31, 0.35, 0.62),
+  ];
+  const saturatedBrick = skinProtectionWeight(29, 0.76, 0.32);
+  const darkWood = skinProtectionWeight(27, 0.5, 0.12);
+  const darkSoil = skinProtectionWeight(34, 0.58, 0.1);
+
+  assert.ok(complexionWeights[0] >= 0.7);
+  assert.ok(complexionWeights[1] >= 0.45);
+  assert.ok(complexionWeights[2] >= 0.65);
+  assert.ok(complexionWeights[3] >= 0.65);
+  assert.ok(saturatedBrick <= 0.1);
+  assert.ok(darkWood <= 0.2);
+  assert.ok(darkSoil <= 0.15);
+  assert.ok(complexionWeights[0] > darkWood * 3);
+});
+
 test('cyan and green receive less chroma expansion than red and magenta', () => {
   const results = processSwatches({
     red: '#b83242',

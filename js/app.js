@@ -1,6 +1,6 @@
 import { estimateSafeDimensions, exportJpeg, getConservativeCapabilities } from './exporter.js';
 import { decodeImage, disposeDecodedImage } from './imageLoader.js';
-import { processEtn100ImageData } from './imageProcessor.js';
+import { paintJpegMatte, processEtn100ImageData } from './imageProcessor.js';
 import { createPreviewRenderer } from './previewRenderer.js';
 
 const adjustmentNames = [
@@ -90,6 +90,7 @@ function drawOriginalPreview(decoded) {
     canvas.height = size.height;
   }
   const context = elements.originalCanvas.getContext('2d', { willReadFrequently: true });
+  paintJpegMatte(context, size.width, size.height);
   context.drawImage(decoded.source, 0, 0, decoded.width, decoded.height, 0, 0, size.width, size.height);
   state.previewData = context.getImageData(0, 0, size.width, size.height);
   previewRenderer.setSource(state.previewData);

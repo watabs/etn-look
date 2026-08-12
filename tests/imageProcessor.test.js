@@ -36,6 +36,29 @@ const clarityOnlyPreset = (clarity) => ({
   hueBands: [],
 });
 
+const identityPreset = (overrides = {}) => ({
+  exposure: 0,
+  contrast: 0,
+  highlights: 0,
+  shadows: 0,
+  whites: 0,
+  blacks: 0,
+  temperature: 0,
+  tint: 0,
+  magenta: 0,
+  saturation: 0,
+  vibrance: 0,
+  clarity: 0,
+  toneCurve: {
+    red: [[0, 0], [1, 1]],
+    green: [[0, 0], [1, 1]],
+    blue: [[0, 0], [1, 1]],
+  },
+  grading: null,
+  hueBands: [],
+  ...overrides,
+});
+
 const hslImage = (hue, saturation, lightness) => image(
   ...hslToRgb(hue, saturation, lightness).map((channel) => Math.round(channel * 255)),
   255,
@@ -53,6 +76,34 @@ const byteChroma = (pixels, offset) => (
   Math.max(pixels[offset], pixels[offset + 1], pixels[offset + 2])
   - Math.min(pixels[offset], pixels[offset + 1], pixels[offset + 2])
 ) / 255;
+
+const rgbDistance = (before, after) => Math.hypot(
+  after[0] - before[0],
+  after[1] - before[1],
+  after[2] - before[2],
+);
+
+const isolatedEffect = (source, overrides, metric = rgbDistance) => {
+  const before = processEtn100ImageData(source, {
+    clarityRadius: 0,
+    preset: identityPreset(),
+  }).data;
+  const after = processEtn100ImageData(source, {
+    clarityRadius: 0,
+    preset: identityPreset(overrides),
+  }).data;
+  return metric(before, after);
+};
+
+const skinLike = () => image(58, 49, 42, 255);
+const brickLike = () => hslImage(28, 0.55, 0.12);
+
+function assertSkinEffectAttenuated(overrides, metric = rgbDistance) {
+  const skinEffect = isolatedEffect(skinLike(), overrides, metric);
+  const brickEffect = isolatedEffect(brickLike(), overrides, metric);
+  assert.ok(brickEffect > 0.02);
+  assert.ok(skinEffect < brickEffect * 0.7, `skin ${skinEffect} must be below brick ${brickEffect}`);
+}
 
 test('strength zero preserves every channel exactly', () => {
   const source = image(12, 34, 56, 78, 240, 220, 200, 255);
@@ -100,6 +151,33 @@ test('vibrance gives a larger saturation lift to muted colors than saturated col
   const saturatedOut = processImageData(saturated, options).data;
   const spread = (pixels) => Math.max(...pixels.slice(0, 3)) - Math.min(...pixels.slice(0, 3));
   assert.ok(spread(mutedOut) - spread(muted.data) > spread(saturatedOut) - spread(saturated.data));
+});
+
+test('global Saturation runs after Hue Bands so -100 remains achromatic', () => {
+  const source = image(150, 90, 90, 255);
+  const output = processEtn100ImageData(source, {
+    clarityRadius: 0,
+    preset: identityPreset({
+      saturation: -100,
+      hueBands: [{ center: 0, width: 60, hue: 0, saturation: 100, luminance: 0 }],
+    }),
+  }).data;
+
+  assert.equal(output[0], output[1]);
+  assert.equal(output[1], output[2]);
+});
+
+test('Vibrance guard is computed after global Saturation', () => {
+  const source = hslImage(200, 0.4, 0.5);
+  const inputSaturation = pixelHsl(source.data)[1];
+  const output = processEtn100ImageData(source, {
+    clarityRadius: 0,
+    preset: identityPreset({ saturation: -50, vibrance: 100 }),
+  }).data;
+  const globallyDesaturated = inputSaturation * 0.5;
+  const expected = globallyDesaturated + (1 - globallyDesaturated) * 0.34;
+
+  assert.ok(Math.abs(pixelHsl(output)[1] - expected) <= 0.01);
 });
 
 test('adjustments are applied relative to the ETN preset', () => {
@@ -153,6 +231,54 @@ test('skin stays natural while high-chroma dark brick keeps red-brown depth', ()
   assert.ok(brickChromaLift > skinChromaLift);
   assert.ok(brickAfter[0] >= 8 && brickAfter[0] <= 35);
   assert.ok(brickAfter[2] <= brickBefore[2]);
+});
+
+test('shadowed low-chroma complexion stays warm and avoids a magenta collapse', () => {
+  const source = image(58, 49, 42, 255);
+  const before = pixelHsl(source.data);
+  const after = pixelHsl(processEtn100ImageData(source, { clarityRadius: 0 }).data);
+
+  assert.ok(after[0] >= 15 && after[0] <= 42);
+  assert.ok(after[1] <= 0.28);
+  assert.ok(after[2] >= 0.115);
+  assert.ok(Math.abs(after[0] - before[0]) <= 15);
+});
+
+test('skin protection attenuates isolated Tint more than dark brick', () => {
+  assertSkinEffectAttenuated({ tint: 100 });
+});
+
+test('skin protection attenuates isolated Magenta more than dark brick', () => {
+  assertSkinEffectAttenuated({ magenta: 100 });
+});
+
+test('skin protection attenuates isolated midtone grading more than dark brick', () => {
+  assertSkinEffectAttenuated({
+    grading: {
+      shadows: { color: [0, 0, 0], amount: 0 },
+      midtones: { color: [1, 0, 1], amount: 0.8 },
+      highlights: { color: [1, 1, 1], amount: 0 },
+    },
+  });
+});
+
+test('skin protection attenuates isolated Vibrance more than dark brick', () => {
+  const saturationLift = (before, after) => pixelHsl(after)[1] - pixelHsl(before)[1];
+  assertSkinEffectAttenuated({ vibrance: 100 }, saturationLift);
+});
+
+test('skin protection attenuates an isolated Red Hue Band more than dark brick', () => {
+  const saturationLift = (before, after) => pixelHsl(after)[1] - pixelHsl(before)[1];
+  assertSkinEffectAttenuated({
+    hueBands: [{ center: 355, width: 90, hue: 0, saturation: 100, luminance: 0 }],
+  }, saturationLift);
+});
+
+test('skin protection attenuates an isolated Magenta Hue Band more than dark brick', () => {
+  const saturationLift = (before, after) => pixelHsl(after)[1] - pixelHsl(before)[1];
+  assertSkinEffectAttenuated({
+    hueBands: [{ center: 315, width: 140, hue: 0, saturation: 100, luminance: 0 }],
+  }, saturationLift);
 });
 
 test('dark high-chroma wood and soil remain red-brown instead of receiving full skin protection', () => {

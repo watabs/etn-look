@@ -41,6 +41,16 @@ test('haloed tiled clarity matches a single pass at tile boundaries', () => {
   assert.deepEqual([...tiled.data], [...full.data]);
 });
 
+test('omitted Clarity radius uses the full-image default for tiled processing', () => {
+  const source = makeBoundaryImage(17, 23);
+  const options = { strength: 100, preset: { clarity: 30 } };
+
+  assert.deepEqual(
+    [...processImageDataInTiles(source, { ...options, tileHeight: 6 }).data],
+    [...processImageData(source, options).data],
+  );
+});
+
 test('haloed tiles match a full pass at Strength 1 and 50', () => {
   const source = makeBoundaryImage(17, 23);
   for (const strength of [1, 50]) {
